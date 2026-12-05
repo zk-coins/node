@@ -1,8 +1,12 @@
-name: Auto Release PR
+name: Auto Release PR (staging → main)
+
+# Second step of the release path develop → staging → main. Every push
+# to `staging` (a merged `develop -> staging` release PR) keeps one open
+# release PR `staging -> main`; a human merges it to release to PRD.
 
 on:
   push:
-    branches: [develop]
+    branches: [staging]
   workflow_dispatch:
 
 permissions:
@@ -16,7 +20,7 @@ concurrency:
 
 jobs:
   create-release-pr:
-    name: Create Release PR
+    name: Create Release PR (staging → main)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -24,13 +28,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Fetch main branch
-        run: git fetch origin main
+      - name: Fetch main and staging branches
+        run: git fetch origin main staging
 
       - name: Check for existing PR
         id: check-pr
         run: |
-          PR_COUNT=$(gh pr list --base main --head develop --state open --json number --jq 'length')
+          PR_COUNT=$(gh pr list --base main --head staging --state open --json number --jq 'length')
           echo "pr_exists=$([[ $PR_COUNT -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -39,7 +43,7 @@ jobs:
         id: check-diff
         if: steps.check-pr.outputs.pr_exists == 'false'
         run: |
-          DIFF_COUNT=$(git rev-list --count origin/main..origin/develop)
+          DIFF_COUNT=$(git rev-list --count origin/main..origin/staging)
           echo "has_changes=$([[ $DIFF_COUNT -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
           echo "commit_count=$DIFF_COUNT" >> $GITHUB_OUTPUT
 
@@ -50,13 +54,13 @@ jobs:
           COMMIT_COUNT: ${{ steps.check-diff.outputs.commit_count }}
         run: |
           printf '%s\n' \
-            "## Automatic Release PR" \
+            "## Automatic Release PR (staging → main)" \
             "" \
             "**Commits:** ${COMMIT_COUNT} new commit(s)" \
             "" \
             "- [ ] Review all changes" \
             "- [ ] Verify CI passes" \
-            "- [ ] Merge when ready for production" \
+            "- [ ] Merge when ready for production (deploys to PRD)" \
             > /tmp/pr-body.md
 
           # `ci:full` opts the PR into the heavy M3 Ultra test + coverage
@@ -76,7 +80,7 @@ jobs:
           gh pr create \
             --draft \
             --base main \
-            --head develop \
-            --title "Release: develop -> main" \
+            --head staging \
+            --title "Release: staging -> main" \
             --label ci:full \
             --body-file /tmp/pr-body.md

@@ -250,8 +250,9 @@ Branch protection on `main` requires the full Heavy gate:
 - `Build and deploy to DEV`
 
 `develop` requires only `Lint & Build` — the Heavy gate is enforced
-at the Release-PR boundary (`develop → main`) via the auto-applied
-`ci:full` label on the Release PR (see `auto-release-pr.yaml`). The
+at the Release-PR boundaries (`develop → staging` and `staging → main`)
+via the auto-applied `ci:full` label on both Release PRs (see
+`auto-release-pr-staging.yaml` and `auto-release-pr.yaml`). The
 required-check name on `main` was renamed `Server + Shared Tests`
 → `Node + Shared Tests` together with the workflow job rename.
 

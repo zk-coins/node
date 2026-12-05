@@ -235,13 +235,16 @@ the underlying bitcoind needs `txindex=1`, `rest=1`, `server=1`.
 
 | Branch | Purpose | Deploy target |
 |---|---|---|
-| `staging` | Integration buffer — feature PRs land here first | none |
-| `develop` | Active development, promoted from `staging` in batches | DEV node |
-| `main` | Production releases, promoted from `develop` | PRD node |
+| `develop` | Integration branch — every PR targets `develop` | DEV node |
+| `staging` | Release candidate, promoted from `develop` by a release PR | none |
+| `main` | Production, promoted from `staging` by a release PR | PRD node |
 
-- **Open feature PRs against `staging`** by default — it is the integration buffer where feature branches accumulate before being batched into a single `develop` promotion. (Repo-hygiene/cleanup PRs that target develop-only files may go directly to `develop`; note the reason in the PR body.)
-- **`develop` and `main` are protected** — no direct pushes, no force-pushes, no deletions. `develop` is auto-PR'd from `staging` (`auto-release-pr-staging.yaml`, `ci:full` applied); `main` is auto-PR'd from `develop` (`auto-release-pr.yaml`).
-- **Maintainers merge PRs; agents open them as drafts.** Never force-push, never amend, never `--no-verify` on a real change.
+Release path: **feature branch → `develop` → `staging` → `main`**.
+
+- **Open every PR against `develop`** — features, fixes and hotfixes alike. Each merge into `develop` deploys to DEV.
+- **AI agents may merge their own PRs into `develop`** without a human review, once the PR has passed its required reviews and CI is fully green. Agents open PRs as drafts first; never force-push, never amend, never `--no-verify` on a real change.
+- **`staging` is auto-PR'd from `develop`** (`auto-release-pr-staging.yaml`, `Release: develop -> staging`, `ci:full` applied) and **`main` is auto-PR'd from `staging`** (`auto-release-pr.yaml`, `Release: staging -> main`, `ci:full` applied). Humans merge both release PRs.
+- **`develop`, `staging` and `main` are protected** — no direct pushes, no force-pushes, no deletions.
 
 ### Commit messages
 
@@ -265,8 +268,8 @@ wip
 | `ci.yaml` — **Tests + Coverage Gate** | Ready PR with `ci:full` label, push to develop | Full `node` + `shared` nextest suite under `llvm-cov` on the self-hosted M3 Ultra pool, 100% line + function gate. |
 | `deploy-dev.yaml` | Push to develop | Docker build (ARM64) → `zkcoins/node:beta` → DEV |
 | `deploy-prd.yaml` | Push to main | Docker build (ARM64) → `zkcoins/node:latest` → PRD |
-| `auto-release-pr-staging.yaml` | Push to staging | Promote PR (staging → develop), `ci:full` |
-| `auto-release-pr.yaml` | Push to develop | Release PR (develop → main), `ci:full` |
+| `auto-release-pr-staging.yaml` | Push to develop | Release PR (develop → staging), `ci:full` |
+| `auto-release-pr.yaml` | Push to staging | Release PR (staging → main), `ci:full` |
 
 **Draft PRs skip every `ci.yaml` job** — CI fires once the PR is marked
 ready-for-review. Apply the `ci:full` label when the PR is ready to run against
