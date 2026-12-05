@@ -252,9 +252,20 @@ Branch protection on `main` requires the full Heavy gate:
 `develop` requires only `Lint & Build` — the Heavy gate is enforced
 at the Release-PR boundaries (`develop → staging` and `staging → main`)
 via the auto-applied `ci:full` label on both Release PRs (see
-`auto-release-pr-staging.yaml` and `auto-release-pr.yaml`). The
+`auto-release-pr-staging.yaml` and `auto-release-pr.yaml`), and by
+the rule that every PR into `develop` carries `ci:full` before it
+merges (CONTRIBUTING.md § Git workflow). The
 required-check name on `main` was renamed `Server + Shared Tests`
 → `Node + Shared Tests` together with the workflow job rename.
+
+Since the release path became `develop → staging → main`, the Release
+PR into `main` has `staging` as its head. Its tip is the commit that
+merging the `develop → staging` Release PR creates, which is never pushed to
+`develop`, so `deploy-dev.yaml` never reports `Build and deploy to
+DEV` on it. That check therefore has to be removed from the required
+checks on `main` (DEV is verified on `develop` instead), and `staging`
+needs its own protection with the same CI checks as `main`. Both are
+repository settings a maintainer changes on GitHub.
 
 ## Operations
 

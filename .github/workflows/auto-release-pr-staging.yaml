@@ -65,13 +65,13 @@ jobs:
             > /tmp/pr-body.md
 
           # `ci:full` opts the PR into the heavy M3 Ultra test +
-          # coverage gate (see ci.yaml). Feature PRs into `develop`
-          # only run the label-free Lint & Build tier by default, so
-          # this release PR is where every batch that reached
-          # `develop` meets the full gate (DB + prover + 100%
-          # coverage) — apply the label on creation rather than
-          # relying on a human to remember the click. Mirrors
-          # auto-release-pr.yaml (staging → main).
+          # coverage gate (see ci.yaml). Each PR into `develop` already
+          # needs it before merging; this release PR re-runs the full
+          # gate (DB + prover + 100% coverage) on the combined
+          # `develop` state that becomes the release candidate — apply
+          # the label on creation rather than relying on a human to
+          # remember the click. Mirrors auto-release-pr.yaml
+          # (staging → main).
           gh label create ci:full \
             --color FFA500 \
             --description "Run heavy M3 Ultra test + coverage jobs on this PR" \

@@ -242,7 +242,7 @@ the underlying bitcoind needs `txindex=1`, `rest=1`, `server=1`.
 Release path: **feature branch → `develop` → `staging` → `main`**.
 
 - **Open every PR against `develop`** — features, fixes and hotfixes alike. Each merge into `develop` deploys to DEV.
-- **AI agents may merge their own PRs into `develop`** without a human review, once the PR has passed its required reviews and CI is fully green. Agents open PRs as drafts first; never force-push, never amend, never `--no-verify` on a real change.
+- **AI agents may merge their own PRs into `develop`** without a human review, once the PR has passed its required reviews and CI is fully green. Fully green includes the heavy `Tests + Coverage Gate` job: apply the `ci:full` label before merging into `develop` — a skipped heavy job is not a pass. Agents open PRs as drafts first; never force-push, never amend, never `--no-verify` on a real change.
 - **`staging` is auto-PR'd from `develop`** (`auto-release-pr-staging.yaml`, `Release: develop -> staging`, `ci:full` applied) and **`main` is auto-PR'd from `staging`** (`auto-release-pr.yaml`, `Release: staging -> main`, `ci:full` applied). Humans merge both release PRs.
 - **`develop`, `staging` and `main` are protected** — no direct pushes, no force-pushes, no deletions.
 
@@ -264,8 +264,8 @@ wip
 
 | Workflow | Trigger | Action |
 |---|---|---|
-| `ci.yaml` — **Lint & Build** | Any ready PR, push to develop | `cargo fmt --check`, clippy (MVP + all-features + program), build, the no-polling grep. Fast GitHub-hosted tier, no label needed. |
-| `ci.yaml` — **Tests + Coverage Gate** | Ready PR with `ci:full` label, push to develop | Full `node` + `shared` nextest suite under `llvm-cov` on the self-hosted M3 Ultra pool, 100% line + function gate. |
+| `ci.yaml` — **Lint & Build** | Any ready PR | `cargo fmt --check`, clippy (MVP + all-features + program), build, the no-polling grep. Fast GitHub-hosted tier, no label needed. |
+| `ci.yaml` — **Tests + Coverage Gate** | Ready PR with `ci:full` label (both release PRs carry it automatically) | Full `node` + `shared` nextest suite under `llvm-cov` on the self-hosted M3 Ultra pool, 100% line + function gate. |
 | `deploy-dev.yaml` | Push to develop | Docker build (ARM64) → `zkcoins/node:beta` → DEV |
 | `deploy-prd.yaml` | Push to main | Docker build (ARM64) → `zkcoins/node:latest` → PRD |
 | `auto-release-pr-staging.yaml` | Push to develop | Release PR (develop → staging), `ci:full` |
