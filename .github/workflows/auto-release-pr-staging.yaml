@@ -1,8 +1,13 @@
-name: Auto Promote PR (staging → develop)
+name: Auto Release PR (develop → staging)
+
+# First step of the release path develop → staging → main. Every push
+# to `develop` (which also deploys DEV) keeps one open release PR
+# `develop -> staging`; a human merges it to cut a release candidate.
+# The second step, `staging -> main`, is auto-release-pr.yaml.
 
 on:
   push:
-    branches: [staging]
+    branches: [develop]
   workflow_dispatch:
 
 permissions:
@@ -15,8 +20,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  create-promote-pr:
-    name: Create Promote PR
+  create-release-pr:
+    name: Create Release PR (develop → staging)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -24,13 +29,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Fetch develop branch
-        run: git fetch origin develop
+      - name: Fetch staging and develop branches
+        run: git fetch origin staging develop
 
       - name: Check for existing PR
         id: check-pr
         run: |
-          PR_COUNT=$(gh pr list --base develop --head staging --state open --json number --jq 'length')
+          PR_COUNT=$(gh pr list --base staging --head develop --state open --json number --jq 'length')
           echo "pr_exists=$([[ $PR_COUNT -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -39,33 +44,34 @@ jobs:
         id: check-diff
         if: steps.check-pr.outputs.pr_exists == 'false'
         run: |
-          DIFF_COUNT=$(git rev-list --count origin/develop..origin/staging)
+          DIFF_COUNT=$(git rev-list --count origin/staging..origin/develop)
           echo "has_changes=$([[ $DIFF_COUNT -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
           echo "commit_count=$DIFF_COUNT" >> $GITHUB_OUTPUT
 
-      - name: Create Promote PR
+      - name: Create Release PR
         if: steps.check-pr.outputs.pr_exists == 'false' && steps.check-diff.outputs.has_changes == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_COUNT: ${{ steps.check-diff.outputs.commit_count }}
         run: |
           printf '%s\n' \
-            "## Automatic Promote PR" \
+            "## Automatic Release PR (develop → staging)" \
             "" \
             "**Commits:** ${COMMIT_COUNT} new commit(s)" \
             "" \
-            "- [ ] Review all changes" \
+            "- [ ] Review all changes (already deployed to DEV from develop)" \
             "- [ ] Verify CI passes" \
-            "- [ ] Merge to promote staging to develop (deploys to DEV)" \
+            "- [ ] Merge to promote develop to staging (release candidate, no deploy)" \
             > /tmp/pr-body.md
 
           # `ci:full` opts the PR into the heavy M3 Ultra test +
-          # coverage gate (see ci.yaml). Promotions to `develop` deploy
-          # to DEV, so we want every promotion validated against the
-          # full gate (DB + prover + 100% coverage) rather than only
-          # the develop → main Release PR — apply the label on creation
-          # rather than relying on a human to remember the click.
-          # Mirrors auto-release-pr.yaml (develop → main).
+          # coverage gate (see ci.yaml). Each PR into `develop` already
+          # needs it before merging; this release PR re-runs the full
+          # gate (DB + prover + 100% coverage) on the combined
+          # `develop` state that becomes the release candidate — apply
+          # the label on creation rather than relying on a human to
+          # remember the click. Mirrors auto-release-pr.yaml
+          # (staging → main).
           gh label create ci:full \
             --color FFA500 \
             --description "Run heavy M3 Ultra test + coverage jobs on this PR" \
@@ -80,8 +86,8 @@ jobs:
           # PR is marked ready.
           gh pr create \
             --draft \
-            --base develop \
-            --head staging \
-            --title "Promote: staging -> develop" \
+            --base staging \
+            --head develop \
+            --title "Release: develop -> staging" \
             --label ci:full \
             --body-file /tmp/pr-body.md

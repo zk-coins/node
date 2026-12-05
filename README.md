@@ -49,10 +49,21 @@ The **on-chain footprint stays private** — Plonky2 ensures that the public out
 
 ## Contributing
 
+**All pull requests target `develop`.**
+
+| Branch    | Purpose                                   | Deploys to                                               |
+| --------- | ----------------------------------------- | -------------------------------------------------------- |
+| `develop` | Integration branch — every PR merges here | DEV ([dev-api.zkcoins.app](https://dev-api.zkcoins.app)) |
+| `staging` | Release candidate                         | nothing                                                  |
+| `main`    | Production                                | PRD ([api.zkcoins.app](https://api.zkcoins.app))         |
+
+Release path: **`develop` → `staging` → `main`**. A release PR `develop` → `staging` and then a release PR `staging` → `main` are opened automatically; humans merge both. AI agents may merge their own PRs into `develop` once the required reviews passed and CI is fully green — for this repo that includes the `ci:full` label and a green `Tests + Coverage Gate` job, because a skipped heavy job is not a pass (see the coverage rule below). Details in [`CONTRIBUTING.md`](CONTRIBUTING.md#git-workflow).
+
 **New PRs may only merge into `develop` if test coverage is 100% on the activated surface.** Code behind a Cargo feature (`address-list`, `lnurl`) is excluded from the MVP measurement — feature-gated routes do not need to be tested because both DEV and PRD ship the MVP-only binary with every Cargo feature off. (Mint and usernames are part of the MVP and are permanently compiled in — no Cargo feature gate.) Concretely:
 
 - `cargo llvm-cov -p node` (no `--all-features`) must report 100% lines + 100% functions on the activated MVP surface. CI enforces this with `--fail-under-lines 100 --fail-under-functions 100` in the `Coverage Gate (100% lines + functions)` job. The current `develop` baseline is at the gate.
 - Defensive code that genuinely cannot be reached in unit tests (e.g. the publisher's Bitcoin-broadcast path that requires a signet/regtest node, the `main.rs` runtime bootstrap) is excluded from the measured scope at the file level rather than tested.
+- The heavy job only runs on a ready PR that carries the `ci:full` label. Every PR into `develop` gets that label before it merges, since `develop` deploys DEV directly; the release PRs `develop → staging` and `staging → main` carry it automatically.
 - The branch is protected on GitHub: a PR cannot be merged while CI is red.
 
 The same rule applies to `zk-coins/app` (gated `NEXT_PUBLIC_ENABLE_*` flags are excluded from the measured scope).
@@ -327,11 +338,12 @@ Docker builds use nightly Rust auto-installed via `rust-toolchain` (no external 
 
 ## CI/CD
 
-| Workflow               | Trigger      | Action                                               |
-| ---------------------- | ------------ | ---------------------------------------------------- |
-| `deploy-dev.yaml`      | Push develop | Docker (ARM64) → `zkcoins/node:beta` → DEV node     |
-| `deploy-prd.yaml`      | Push main    | Docker (ARM64) → `zkcoins/node:latest` → PRD node   |
-| `auto-release-pr.yaml` | Push develop | Creates Release PR (develop → main)                  |
+| Workflow                       | Trigger      | Action                                            |
+| ------------------------------ | ------------ | ------------------------------------------------- |
+| `deploy-dev.yaml`              | Push develop | Docker (ARM64) → `zkcoins/node:beta` → DEV node   |
+| `deploy-prd.yaml`              | Push main    | Docker (ARM64) → `zkcoins/node:latest` → PRD node |
+| `auto-release-pr-staging.yaml` | Push develop | Creates Release PR (develop → staging)            |
+| `auto-release-pr.yaml`         | Push staging | Creates Release PR (staging → main)               |
 
 Build time: ~5 minutes (Rust compilation on ARM64).
 

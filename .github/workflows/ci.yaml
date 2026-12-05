@@ -13,7 +13,7 @@ on:
   #
   # `push: develop` is intentionally absent. Every commit reaching
   # `develop` is already covered by the open Release PR (`Release:
-  # develop -> main`, created by auto-release-pr.yaml) — that PR's
+  # develop -> staging`, created by auto-release-pr-staging.yaml) — that PR's
   # `synchronize` event runs CI on the new HEAD, and because the
   # Release PR carries the `ci:full` label the heavy gate runs too.
   # Adding `on: push: branches: [develop]` would queue a second
@@ -88,8 +88,8 @@ env:
 #   the 100% line + function coverage gate, all in one binary run.
 #   Gated behind `ci:full` so we don't burn runner time on every
 #   speculative PR — apply the label when the PR is ready for the
-#   authoritative gate. Both auto-promote PRs (staging -> develop and
-#   develop -> main) get the label applied automatically by
+#   authoritative gate. Both auto-release PRs (develop -> staging and
+#   staging -> main) get the label applied automatically by
 #   auto-release-pr-staging.yaml / auto-release-pr.yaml.
 #
 # There is no third "subset" tier: a test either runs in the default
@@ -198,9 +198,9 @@ jobs:
     # nextest suite — see the file header for the merge rationale).
     #
     # Gated behind the `ci:full` label so we don't burn runner time
-    # on every speculative PR. Both auto-promote PRs get the label
-    # applied automatically: staging -> develop by
-    # auto-release-pr-staging.yaml and develop -> main by
+    # on every speculative PR. Both auto-release PRs get the label
+    # applied automatically: develop -> staging by
+    # auto-release-pr-staging.yaml and staging -> main by
     # auto-release-pr.yaml.
     if: >-
       (github.event_name == 'push' || github.event.pull_request.draft == false)
