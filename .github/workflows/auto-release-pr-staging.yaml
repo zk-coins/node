@@ -2,7 +2,9 @@ name: Auto Release PR (develop → staging)
 
 # First step of the release path develop → staging → main. Every push
 # to `develop` (which also deploys DEV) keeps one open release PR
-# `develop -> staging`; a human merges it to cut a release candidate.
+# `develop -> staging`; merging it cuts a release candidate. An AI agent
+# may merge it once every condition is met on its final head (see
+# CONTRIBUTING.md § Git workflow).
 # The second step, `staging -> main`, is auto-release-pr.yaml.
 
 on:
@@ -62,6 +64,8 @@ jobs:
             "- [ ] Review all changes (already deployed to DEV from develop)" \
             "- [ ] Verify CI passes" \
             "- [ ] Merge to promote develop to staging (release candidate, no deploy)" \
+            "" \
+            "An AI agent may merge this PR once every condition is met on its final head (required reviews with zero findings, CI fully green including \`Tests + Coverage Gate\`, mergeable, signed commits, no unanswered review comment). Production (\`staging -> main\`) is merged by a person only." \
             > /tmp/pr-body.md
 
           # `ci:full` opts the PR into the heavy M3 Ultra test +

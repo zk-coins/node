@@ -2,7 +2,8 @@ name: Auto Release PR (staging → main)
 
 # Second step of the release path develop → staging → main. Every push
 # to `staging` (a merged `develop -> staging` release PR) keeps one open
-# release PR `staging -> main`; a human merges it to release to PRD.
+# release PR `staging -> main`; a person merges it to release to PRD.
+# No AI agent ever merges into `main` (see CONTRIBUTING.md § Git workflow).
 
 on:
   push:
@@ -61,6 +62,8 @@ jobs:
             "- [ ] Review all changes" \
             "- [ ] Verify CI passes" \
             "- [ ] Merge when ready for production (deploys to PRD)" \
+            "" \
+            "Production release: a person merges this PR. No AI agent merges into \`main\`." \
             > /tmp/pr-body.md
 
           # `ci:full` opts the PR into the heavy M3 Ultra test + coverage

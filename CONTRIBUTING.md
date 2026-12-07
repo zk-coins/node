@@ -242,8 +242,9 @@ the underlying bitcoind needs `txindex=1`, `rest=1`, `server=1`.
 Release path: **feature branch → `develop` → `staging` → `main`**.
 
 - **Open every PR against `develop`** — features, fixes and hotfixes alike. Each merge into `develop` deploys to DEV.
-- **AI agents may merge their own PRs into `develop`** without a human review, once the PR has passed its required reviews and CI is fully green. Fully green includes the heavy `Tests + Coverage Gate` job: apply the `ci:full` label before merging into `develop` — a skipped heavy job is not a pass. Agents open PRs as drafts first; never force-push, never amend, never `--no-verify` on a real change.
-- **`staging` is auto-PR'd from `develop`** (`auto-release-pr-staging.yaml`, `Release: develop -> staging`, `ci:full` applied) and **`main` is auto-PR'd from `staging`** (`auto-release-pr.yaml`, `Release: staging -> main`, `ci:full` applied). Humans merge both release PRs.
+- **AI agents may merge their own PRs into `develop` and the release PR `develop` → `staging`** without a human review or a further instruction, once every condition is met on the final head: the required reviews passed with zero findings, CI is fully green, the PR is mergeable, its commits are signed and no review comment is left unanswered. Fully green includes the heavy `Tests + Coverage Gate` job: apply the `ci:full` label before merging into `develop` — a skipped heavy job is not a pass. Agents re-check every condition right before the merge, merge exactly that head (never via auto-merge) and verify the PR is merged afterwards; if a condition is missing or not proven, they do not merge. Agents open PRs as drafts first; never force-push, never amend, never `--no-verify` on a real change.
+- **No agent ever merges into `main`** (production), not even when asked: a person merges the release PR `staging` → `main`.
+- **`staging` is auto-PR'd from `develop`** (`auto-release-pr-staging.yaml`, `Release: develop -> staging`, `ci:full` applied) and **`main` is auto-PR'd from `staging`** (`auto-release-pr.yaml`, `Release: staging -> main`, `ci:full` applied).
 - **`develop`, `staging` and `main` are protected** — no direct pushes, no force-pushes, no deletions.
 
 ### Commit messages
