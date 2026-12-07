@@ -51,13 +51,13 @@ The **on-chain footprint stays private** — Plonky2 ensures that the public out
 
 **All pull requests target `develop`.**
 
-| Branch    | Purpose                                   | Deploys to                                               |
-| --------- | ----------------------------------------- | -------------------------------------------------------- |
-| `develop` | Integration branch — every PR merges here | DEV ([dev-api.zkcoins.app](https://dev-api.zkcoins.app)) |
-| `staging` | Release candidate                         | nothing                                                  |
-| `main`    | Production                                | PRD ([api.zkcoins.app](https://api.zkcoins.app))         |
+| Branch    | Purpose                                   | Deploys to                                                    |
+| --------- | ----------------------------------------- | ------------------------------------------------------------- |
+| `develop` | Integration branch — every PR merges here | DEV only ([dev-api.zkcoins.app](https://dev-api.zkcoins.app)) |
+| `staging` | STG branch (release candidate)            | STG only — no STG deploy exists yet (open)                    |
+| `main`    | Production                                | PRD ([api.zkcoins.app](https://api.zkcoins.app))              |
 
-Release path: **`develop` → `staging` → `main`**. A release PR `develop` → `staging` and then a release PR `staging` → `main` are opened automatically. AI agents may merge their own PRs into `develop` and the release PR `develop` → `staging` once every condition is met on the final head (required reviews passed with zero findings, CI fully green, mergeable, signed commits, no unanswered review comment); no agent ever merges into `main`: a person merges the release PR `staging` → `main` (production). For this repo, fully green includes the `ci:full` label and a green `Tests + Coverage Gate` job, because a skipped heavy job is not a pass (see the coverage rule below). Details in [`CONTRIBUTING.md`](CONTRIBUTING.md#git-workflow).
+Release path: **feature branch → `develop` → `staging` → `main`**. Deployments are fully automatic: a merge rolls out to its environment with no manual step or approval in between. The release PRs `develop` → `staging` and `staging` → `main` are opened only by the release workflows; nobody opens one by hand, and neither does an agent. AI agents may merge their own PRs into `develop` and the release PR `develop` → `staging` once every condition is met on the final head (required reviews passed with zero findings, CI fully green, mergeable, signed commits, no unanswered review comment); no agent ever merges into `main`: a person merges the release PR `staging` → `main` (production). For this repo, fully green includes the `ci:full` label and a green `Tests + Coverage Gate` job, because a skipped heavy job is not a pass (see the coverage rule below). Details in [`CONTRIBUTING.md`](CONTRIBUTING.md#git-workflow).
 
 **New PRs may only merge into `develop` if test coverage is 100% on the activated surface.** Code behind a Cargo feature (`address-list`, `lnurl`) is excluded from the MVP measurement — feature-gated routes do not need to be tested because both DEV and PRD ship the MVP-only binary with every Cargo feature off. (Mint and usernames are part of the MVP and are permanently compiled in — no Cargo feature gate.) Concretely:
 

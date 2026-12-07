@@ -235,13 +235,15 @@ the underlying bitcoind needs `txindex=1`, `rest=1`, `server=1`.
 
 | Branch | Purpose | Deploy target |
 |---|---|---|
-| `develop` | Integration branch — every PR targets `develop` | DEV node |
-| `staging` | Release candidate, promoted from `develop` by a release PR | none |
+| `develop` | Integration branch — every PR targets `develop` | DEV node only |
+| `staging` | STG branch, promoted from `develop` by a release PR | STG node only — not set up yet (open) |
 | `main` | Production, promoted from `staging` by a release PR | PRD node |
 
 Release path: **feature branch → `develop` → `staging` → `main`**.
 
 - **Open every PR against `develop`** — features, fixes and hotfixes alike. Each merge into `develop` deploys to DEV.
+- **Deployments are fully automatic.** A merge into `develop` deploys DEV, a merge into `staging` deploys STG, a merge into `main` deploys PRD, with no manual step or approval between merge and rollout. `staging` has no deploy workflow yet: until a `deploy-stg.yaml` exists, the STG deploy is open and nothing rolls out from `staging`.
+- **Release PRs come only from the release workflows** (`auto-release-pr-staging.yaml`, `auto-release-pr.yaml`). Never open a `develop` → `staging` or `staging` → `main` PR by hand or as an agent (`gh pr create`, the GitHub UI or an agent tool). To re-run the checks of a release PR, close and reopen the bot's PR.
 - **AI agents may merge their own PRs into `develop` and the release PR `develop` → `staging`** without a human review or a further instruction, once every condition is met on the final head: the required reviews passed with zero findings, CI is fully green, the PR is mergeable, its commits are signed and no review comment is left unanswered. Fully green includes the heavy `Tests + Coverage Gate` job: apply the `ci:full` label before merging into `develop` — a skipped heavy job is not a pass. Agents re-check every condition right before the merge, merge exactly that head (never via auto-merge) and verify the PR is merged afterwards; if a condition is missing or not proven, they do not merge. Agents open PRs as drafts first; never force-push, never amend, never `--no-verify` on a real change.
 - **No agent ever merges into `main`** (production), not even when asked: a person merges the release PR `staging` → `main`.
 - **`staging` is auto-PR'd from `develop`** (`auto-release-pr-staging.yaml`, `Release: develop -> staging`, `ci:full` applied) and **`main` is auto-PR'd from `staging`** (`auto-release-pr.yaml`, `Release: staging -> main`, `ci:full` applied).
@@ -271,6 +273,8 @@ wip
 | `deploy-prd.yaml` | Push to main | Docker build (ARM64) → `zkcoins/node:latest` → PRD |
 | `auto-release-pr-staging.yaml` | Push to develop | Release PR (develop → staging), `ci:full` |
 | `auto-release-pr.yaml` | Push to staging | Release PR (staging → main), `ci:full` |
+
+No workflow deploys `staging` to STG yet; that deploy is open (see [Branches](#branches)).
 
 **Draft PRs skip every `ci.yaml` job** — CI fires once the PR is marked
 ready-for-review. Apply the `ci:full` label when the PR is ready to run against
