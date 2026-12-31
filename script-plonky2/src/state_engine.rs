@@ -4325,7 +4325,8 @@ mod tests {
             host::coinhist_empty_root(),
         )
         .expect("state");
-        let record = AccountRecord {
+        // `AccountRecord` is not `Clone`; build a fresh one per call.
+        let record = || AccountRecord {
             state: state.clone(),
             coinhist: CoinHistTree::new(),
             nk,
@@ -4342,17 +4343,15 @@ mod tests {
         };
         let mut engine = StateEngine::new(Network::Testnet, 0);
         let missing_err = engine
-            .replace_account(owner, record.clone())
+            .replace_account(owner, record())
             .expect_err("missing owner");
         assert!(
             missing_err.to_string().contains("not present"),
             "{missing_err:#}"
         );
-        engine
-            .insert_account(owner, record.clone())
-            .expect("seed");
+        engine.insert_account(owner, record()).expect("seed");
         let same_err = engine
-            .replace_account(owner, record)
+            .replace_account(owner, record())
             .expect_err("equal send_counter must not replace");
         assert!(
             same_err.to_string().contains("not strictly newer"),

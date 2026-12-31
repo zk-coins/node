@@ -1836,8 +1836,8 @@ mod tests {
         let mut bytes = vec![0, 0, 0, 0, 1];
         bytes.extend_from_slice(&[0x11u8; 32]);
         bytes.push(0xff);
-        let err = parse_inclusion_proof_wire(&bytes)
-            .expect_err("extra byte at depth 1 must be rejected");
+        let err =
+            parse_inclusion_proof_wire(&bytes).expect_err("extra byte at depth 1 must be rejected");
         assert_eq!(
             err,
             IncomingError::Verification(

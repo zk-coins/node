@@ -992,7 +992,7 @@ mod tests {
         };
         service
             .private_record_index()
-            .insert_account(subject.clone(), view)
+            .insert_account(subject, view)
             .expect("account fixture should be inserted");
 
         assert_eq!(service.lookup_account_owner(&subject), None);
@@ -1015,7 +1015,7 @@ mod tests {
         };
         service
             .private_record_index()
-            .insert_account(subject.clone(), view)
+            .insert_account(subject, view)
             .expect("account fixture should be inserted");
 
         assert_eq!(service.lookup_account_owner(&subject), Some([0xAB; 32]));

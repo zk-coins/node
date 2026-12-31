@@ -4208,7 +4208,8 @@ mod tests {
         assert_eq!(
             err,
             crate::v1::delivery::DeliveryError::Relay(
-                "issuer-side asset_terms name_hash: asset name too long: 256 bytes (max 255)".into(),
+                "issuer-side asset_terms name_hash: asset name too long: 256 bytes (max 255)"
+                    .into(),
             )
         );
         assert_eq!(
