@@ -159,7 +159,8 @@ See `docs/local-stack.md` “Gaps / open items”. Material to journey completen
 2. Recipient `IVPK` / Invoice off REST inventory — wallet must supply delivery credentials.
 3. Kernel operational-bundle store is process-local (lost on node restart; the journey re-entrusts).
 4. Account `send_counter` can lag the NfLog first-occurrence index by one; the journey walks the counter before mint/send.
-5. Empty `ZKCOINS_BLOSSOM_ALLOWED_OPS` → uploads 403 (set op pubkeys when delivery is live).
+5. Recovery cannot rebuild an account head whose winning self-delivery record is gone from every blob holder and from the outbox. Sends from that account stay blocked; see `docs/local-stack.md` “Recovery without the winning record”.
+6. Empty `ZKCOINS_BLOSSOM_ALLOWED_OPS` → uploads 403 (set op pubkeys when delivery is live).
 
 ## Verification (syntax)
 

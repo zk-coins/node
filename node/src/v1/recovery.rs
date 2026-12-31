@@ -614,46 +614,42 @@ pub(crate) fn verify_sdr_record_pre_engine(
 /// Engine-only part of §4.2 check (iv): NfLog classification, lookup, and
 /// mirror-height resolution. No attacker-controlled proof parsing occurs here.
 ///
-/// First-occurrence matches either `R_create` or `R'_create`. The S2C opening
-/// already binds both to `H(ProofData)` in [`verify_sdr_record_pre_engine`].
-/// An inscription that published `R'` as the NfLog member (payload order
-/// `Pk ‖ R ‖ R'` vs a swapped publish) is still the same spend, not a
-/// double-spend loser.
+/// Only `R_create` may match the log. `R'_create` must never be accepted in its
+/// place: the opening is `R = R' + H(R' || m)·G`, so for a logged value taken as
+/// `R'` anyone can compute an `R` that opens to an arbitrary `m`. Matching `R'`
+/// would therefore not bind the record to the spend that won.
 pub(crate) fn verify_sdr_record_engine_checks(
     engine: &StateEngine,
     pk_create: [u8; 32],
     r_create: [u8; 32],
-    r_prime_create: [u8; 32],
 ) -> Result<u64 /* inclusion_height */, SdrDiscardReason> {
-    let r_on_log = |r: [u8; 32]| {
-        matches!(
-            engine.nflog().classify(pk_create, r),
-            SpendClassification::ValidFirstSpend
-        )
-    };
-    if !r_on_log(r_create) && !r_on_log(r_prime_create) {
-        return Err(SdrDiscardReason::NotFirstOccurrence {
-            detail: match engine.nflog().lookup(pk_create) {
-                LookupResult::Present { r, .. } => format!(
+    match engine.nflog().classify(pk_create, r_create) {
+        SpendClassification::ValidFirstSpend => {}
+        SpendClassification::RejectedDoubleSpend => {
+            let logged_r = match engine.nflog().lookup(pk_create) {
+                LookupResult::Present { r, .. } => hex::encode(r),
+                LookupResult::Absent => "absent".into(),
+            };
+            return Err(SdrDiscardReason::NotFirstOccurrence {
+                detail: format!(
                     "creating Pk is present with a different R (double-spend loser); \
-                     sdr_r={} sdr_r_prime={} nflog_r={}",
-                    hex::encode(r_create),
-                    hex::encode(r_prime_create),
-                    hex::encode(r)
+                     sdr_r={} nflog_r={logged_r}",
+                    hex::encode(r_create)
                 ),
-                LookupResult::Absent => {
-                    "creating nullifier is not a first-occurrence on receiver NfLog".into()
-                }
-            },
-        });
+            });
+        }
+        SpendClassification::Pending => {
+            return Err(SdrDiscardReason::NotFirstOccurrence {
+                detail: "creating nullifier is not a first-occurrence on receiver NfLog".into(),
+            });
+        }
     }
     let inclusion_pos = match engine.nflog().lookup(pk_create) {
-        LookupResult::Present { pos, r, .. } if r == r_create || r == r_prime_create => pos,
+        LookupResult::Present { pos, r, .. } if r == r_create => pos,
         LookupResult::Present { r, .. } => {
             return Err(SdrDiscardReason::NotFirstOccurrence {
                 detail: format!(
-                    "NfLog first-occurrence R mismatches creating_nullifier.R and R' \
-                     (log has {})",
+                    "NfLog first-occurrence R mismatches creating_nullifier.R (log has {})",
                     hex::encode(r)
                 ),
             });
@@ -2343,12 +2339,7 @@ pub(crate) async fn run_recovery_campaign(
                         }
                     };
                 let inclusion_height = match deps.adapter.with_engine(|engine| {
-                    verify_sdr_record_engine_checks(
-                        engine,
-                        pk_create,
-                        r_create,
-                        record.own_nullifier.r_prime_create,
-                    )
+                    verify_sdr_record_engine_checks(engine, pk_create, r_create)
                 }) {
                     Ok(height) => height,
                     Err(reason) => {
@@ -3037,6 +3028,64 @@ mod tests {
     fn signed_gift_wrap(sk: &[u8; 32], created_at: u64, content: &str) -> Event {
         Event::sign(sk, created_at, KIND_GIFT_WRAP, vec![], content.to_string())
             .expect("sign gift-wrap")
+    }
+
+    /// A record whose `R'` equals the logged R opens to any chosen message, so it
+    /// must stay a double-spend loser. Only the logged R itself is the winner.
+    #[test]
+    fn engine_checks_reject_record_whose_r_prime_is_the_logged_r() {
+        use bitcoin::secp256k1::{Parity, Scalar, XOnlyPublicKey};
+        use shared::spec_v1::{ChainPosition, PublishedNullifier};
+        use zkcoins_prover::state_engine::ScannedNullifier;
+
+        let secp = Secp256k1::new();
+        let pk = fixture_xonly(b"recovery/r-prime-forgery/pk");
+        let logged_r = fixture_xonly(b"recovery/r-prime-forgery/winner-r");
+        let opening = XOnlyPublicKey::from_slice(&logged_r).expect("logged R is x-only");
+        let (forged_r, message) = (0u8..=255)
+            .find_map(|byte| {
+                let message = [byte; 32];
+                let mut preimage = logged_r.to_vec();
+                preimage.extend_from_slice(&message);
+                let tweak = Scalar::from_be_bytes(Sha256::digest(&preimage).into()).ok()?;
+                let (r, parity) = opening.add_tweak(&secp, &tweak).ok()?;
+                (parity == Parity::Even).then(|| (r.serialize(), message))
+            })
+            .expect("an even-y tweak exists within 256 messages");
+        comm_verify(&forged_r, &message, &logged_r).expect("forged opening is well-formed");
+
+        let height = 7;
+        let mut engine = StateEngine::new(Network::Regtest, 0);
+        engine
+            .append_nullifier(ScannedNullifier::from_survivor(&PublishedNullifier {
+                chain_pos: ChainPosition {
+                    height,
+                    tx_index: 0,
+                    vin_index: 0,
+                    member_index: 0,
+                },
+                pk,
+                r: logged_r,
+            }))
+            .expect("append winner nullifier");
+
+        let err = verify_sdr_record_engine_checks(&engine, pk, forged_r)
+            .expect_err("a forged R must not pass as the first occurrence");
+        assert_eq!(
+            err,
+            SdrDiscardReason::NotFirstOccurrence {
+                detail: format!(
+                    "creating Pk is present with a different R (double-spend loser); \
+                     sdr_r={} nflog_r={}",
+                    hex::encode(forged_r),
+                    hex::encode(logged_r)
+                ),
+            }
+        );
+        assert_eq!(
+            verify_sdr_record_engine_checks(&engine, pk, logged_r),
+            Ok(height)
+        );
     }
 
     #[test]
@@ -5647,13 +5696,8 @@ mod tests {
         let bridge = ProverBridge::new(Network::Regtest);
         let (pk_create, r_create) = verify_sdr_record_pre_engine(&bridge, &subject, &nk, &record)
             .expect("pre-engine checks must pass");
-        let err = verify_sdr_record_engine_checks(
-            &engine,
-            pk_create,
-            r_create,
-            record.own_nullifier.r_prime_create,
-        )
-        .expect_err("check (iv) first-occurrence must fail");
+        let err = verify_sdr_record_engine_checks(&engine, pk_create, r_create)
+            .expect_err("check (iv) first-occurrence must fail");
         assert!(
             matches!(err, SdrDiscardReason::NotFirstOccurrence { .. }),
             "got {err:?}"
@@ -5674,13 +5718,8 @@ mod tests {
         let bridge = ProverBridge::new(Network::Regtest);
         let (pk_create, r_create) = verify_sdr_record_pre_engine(&bridge, &subject, &nk, &record)
             .expect("pre-engine checks must still pass");
-        let inclusion_height = verify_sdr_record_engine_checks(
-            &engine,
-            pk_create,
-            r_create,
-            record.own_nullifier.r_prime_create,
-        )
-        .expect("engine checks must still pass");
+        let inclusion_height = verify_sdr_record_engine_checks(&engine, pk_create, r_create)
+            .expect("engine checks must still pass");
         let err = verify_sdr_record_checks_v_vi_async(&scope.pool, inclusion_height, &record)
             .await
             .expect_err("check (v) inclusion hash must fail");
@@ -5704,13 +5743,8 @@ mod tests {
         let bridge = ProverBridge::new(Network::Regtest);
         let (pk_create, r_create) = verify_sdr_record_pre_engine(&bridge, &subject, &nk, &record)
             .expect("pre-engine checks must still pass");
-        let inclusion_height = verify_sdr_record_engine_checks(
-            &engine,
-            pk_create,
-            r_create,
-            record.own_nullifier.r_prime_create,
-        )
-        .expect("engine checks must still pass");
+        let inclusion_height = verify_sdr_record_engine_checks(&engine, pk_create, r_create)
+            .expect("engine checks must still pass");
         let err = verify_sdr_record_checks_v_vi_async(&scope.pool, inclusion_height, &record)
             .await
             .expect_err("check (v) occurred_at must fail");
@@ -5734,13 +5768,8 @@ mod tests {
         let bridge = ProverBridge::new(Network::Regtest);
         let (pk_create, r_create) = verify_sdr_record_pre_engine(&bridge, &subject, &nk, &record)
             .expect("pre-engine checks must still pass");
-        let inclusion_height = verify_sdr_record_engine_checks(
-            &engine,
-            pk_create,
-            r_create,
-            record.own_nullifier.r_prime_create,
-        )
-        .expect("engine checks must still pass");
+        let inclusion_height = verify_sdr_record_engine_checks(&engine, pk_create, r_create)
+            .expect("engine checks must still pass");
         let err = verify_sdr_record_checks_v_vi_async(&scope.pool, inclusion_height, &record)
             .await
             .expect_err("check (vi) anchor bound must fail");
@@ -5762,13 +5791,8 @@ mod tests {
         let bridge = ProverBridge::new(Network::Regtest);
         let (pk_create, r_create) = verify_sdr_record_pre_engine(&bridge, &subject, &nk, &record)
             .expect("fully valid record must pass pre-engine checks");
-        let inclusion_height = verify_sdr_record_engine_checks(
-            &engine,
-            pk_create,
-            r_create,
-            record.own_nullifier.r_prime_create,
-        )
-        .expect("fully valid record must pass engine checks");
+        let inclusion_height = verify_sdr_record_engine_checks(&engine, pk_create, r_create)
+            .expect("fully valid record must pass engine checks");
         verify_sdr_record_checks_v_vi_async(&scope.pool, inclusion_height, &record)
             .await
             .expect("fully valid record must pass checks (v)/(vi)");
