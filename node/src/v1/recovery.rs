@@ -68,7 +68,7 @@ use zkcoins_prover::prover_bridge::{NavOpening, NullifierOpening, ProverBridge};
 use zkcoins_prover::state_engine::{OpSecret, StateEngine, TrackedCoin};
 
 use super::adapter::EngineAdapter;
-use super::blossom::BlossomClient;
+use super::blossom::{blob_id_of, BlossomClient};
 use super::db_decrypt_index::decrypt_record_id;
 use super::db_self_delivery_index::{
     get_by_subject_coin as get_self_delivery_by_subject_coin,
@@ -613,6 +613,11 @@ pub(crate) fn verify_sdr_record_pre_engine(
 
 /// Engine-only part of §4.2 check (iv): NfLog classification, lookup, and
 /// mirror-height resolution. No attacker-controlled proof parsing occurs here.
+///
+/// Only `R_create` may match the log. `R'_create` must never be accepted in its
+/// place: the opening is `R = R' + H(R' || m)·G`, so for a logged value taken as
+/// `R'` anyone can compute an `R` that opens to an arbitrary `m`. Matching `R'`
+/// would therefore not bind the record to the spend that won.
 pub(crate) fn verify_sdr_record_engine_checks(
     engine: &StateEngine,
     pk_create: [u8; 32],
@@ -621,8 +626,16 @@ pub(crate) fn verify_sdr_record_engine_checks(
     match engine.nflog().classify(pk_create, r_create) {
         SpendClassification::ValidFirstSpend => {}
         SpendClassification::RejectedDoubleSpend => {
+            let logged_r = match engine.nflog().lookup(pk_create) {
+                LookupResult::Present { r, .. } => hex::encode(r),
+                LookupResult::Absent => "absent".into(),
+            };
             return Err(SdrDiscardReason::NotFirstOccurrence {
-                detail: "creating Pk is present with a different R (double-spend loser)".into(),
+                detail: format!(
+                    "creating Pk is present with a different R (double-spend loser); \
+                     sdr_r={} nflog_r={logged_r}",
+                    hex::encode(r_create)
+                ),
             });
         }
         SpendClassification::Pending => {
@@ -1716,6 +1729,30 @@ async fn stage_output_ref_inner(
     blob_stores: &[String],
     verify: impl FnOnce(&CoinProof) -> Result<(), IncomingError>,
 ) -> Result<StagedFoldOutcome, SdrDiscardReason> {
+    // 0. Already-indexed coins must not fail recovery on a missing Blossom
+    // re-fetch. The durable row is the same evidence the online path wrote.
+    if super::db_self_delivery_index::get_by_subject_coin(
+        stores.pool,
+        secrets.subject,
+        &oref.coin_id,
+    )
+    .await
+    .map_err(|e| SdrDiscardReason::IndexLookupFailed {
+        detail: format!("self-delivery lookup for fold skip: {e:#}"),
+    })?
+    .is_some()
+        || super::db_decrypt_index::get_by_subject_coin(stores.pool, secrets.subject, &oref.coin_id)
+            .await
+            .map_err(|e| SdrDiscardReason::IndexLookupFailed {
+                detail: format!("decrypt-index lookup for fold skip: {e:#}"),
+            })?
+            .is_some()
+    {
+        return Ok(StagedFoldOutcome::AlreadyPresent {
+            coin_id: oref.coin_id,
+        });
+    }
+
     // 1. Recover K_tx from out_ciphertext under K_out (OVK path).
     let k_out =
         derive_out_key(secrets.ovk, &oref.epk).map_err(|e| SdrDiscardReason::ZbeOpenFailed {
@@ -1750,11 +1787,8 @@ async fn stage_output_ref_inner(
         detail: format!("BlossomClient: {e}"),
     })?;
     let holders = recovery_blob_holders(&oref.blob_locators.holders, blob_stores);
-    let (zbe_ciphertext, _attempts) = fetch_blob_from_holders(&client, &oref.blob_id, &holders)
-        .await
-        .map_err(|e| SdrDiscardReason::FetchFailed {
-            detail: e.to_string(),
-        })?;
+    let zbe_ciphertext =
+        fetch_blob_with_outbox_fallback(stores.pool, &client, &oref.blob_id, &holders).await?;
 
     // 3. ZBE-open under recovered K_tx.
     let plaintext =
@@ -1875,6 +1909,77 @@ pub(crate) fn recovery_blob_holders(advertised: &[String], blob_stores: &[String
     holders
 }
 
+/// Blossom first; durable outbox ZBE if every holder 404s or holders are empty.
+async fn fetch_blob_with_outbox_fallback(
+    pool: &sqlx::PgPool,
+    client: &BlossomClient,
+    blob_id: &[u8; 32],
+    holders: &[String],
+) -> Result<Vec<u8>, SdrDiscardReason> {
+    let blossom_err = if holders.is_empty() {
+        None
+    } else {
+        match fetch_blob_from_holders(client, blob_id, holders).await {
+            Ok((body, _)) => return Ok(body),
+            Err(e) => Some(e),
+        }
+    };
+    match super::db_outbox::get_zbe_by_blob_id(pool, blob_id).await {
+        Ok(Some(body)) if blob_id_of(&body) == *blob_id => {
+            tracing::warn!(
+                blob_id = %hex::encode(blob_id),
+                "§4.5 recovery: blossom holders missed; using durable outbox ZBE"
+            );
+            Ok(body)
+        }
+        Ok(Some(_)) => Err(SdrDiscardReason::FetchFailed {
+            detail: "outbox ZBE content-address mismatch".into(),
+        }),
+        Ok(None) => Err(SdrDiscardReason::FetchFailed {
+            detail: if holders.is_empty() {
+                IncomingError::HoldersEmpty.to_string()
+            } else {
+                blossom_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "blossom fetch failed".into())
+            },
+        }),
+        Err(e) => Err(SdrDiscardReason::IndexLookupFailed {
+            detail: format!("outbox ZBE lookup: {e:#}"),
+        }),
+    }
+}
+
+/// `Ok(true)` = live engine already at/beyond this head and the served
+/// `current_pubkey` is not spent on NfLog. `Ok(false)` = must install/replace.
+/// `Err` = same send_counter as the reconstructed head but the live
+/// `current_pubkey` is already a first-occurrence winner — not recovered.
+fn recovered_head_already_installed(
+    adapter: &EngineAdapter,
+    owner: Address,
+    head_send_counter: u64,
+) -> Result<bool, SdrDiscardReason> {
+    adapter.with_engine(|engine| {
+        let Some(record) = engine.account(&owner) else {
+            return Ok(false);
+        };
+        if record.state.send_counter < head_send_counter {
+            return Ok(false);
+        }
+        match engine.nflog().lookup(record.state.current_pubkey) {
+            LookupResult::Present { .. } => Err(SdrDiscardReason::HeadReconstructionFailed {
+                detail: format!(
+                    "engine send_counter {} >= reconstructed head {} but \
+                     current_pubkey is already first-occurrence on NfLog — \
+                     head is spent, not recovered",
+                    record.state.send_counter, head_send_counter
+                ),
+            }),
+            _ => Ok(true),
+        }
+    })
+}
+
 /// Wait for at least one entrusteed operational bundle, then run one recovery
 /// campaign: gapless scan → per-event classify (SDR candidates + CoinProof
 /// receive path) → §4.2 VERIFY-ONLY SDR replay + output-coin fold.
@@ -1893,13 +1998,21 @@ pub(crate) fn recovery_blob_holders(advertised: &[String], blob_stores: &[String
 /// node (checked via the same private-index read `/v1/pull`'s
 /// `get_account_state` uses) — a re-run of the campaign must not re-scan,
 /// re-replay, or re-install these; it only needs to make progress on the rest.
+///
+/// A head whose `current_pubkey` is already a first-occurrence winner on the
+/// canonical NfLog is **not** recovered: the served `send_counter` still names
+/// a spent key, so SDR replay must install the post-spend state.
 fn already_recovered_subjects(
     index: &InMemoryPrivateIndex,
     active: &[(SubjectAddress, OperationalBundle)],
+    current_pk_spent_on_nflog: impl Fn(&[u8; 32]) -> bool,
 ) -> HashSet<[u8; 32]> {
     active
         .iter()
-        .filter(|(subject, _)| index.get_account_state(subject).is_ok())
+        .filter(|(subject, _)| match index.get_account_state(subject) {
+            Ok(view) => !current_pk_spent_on_nflog(&view.current_pubkey),
+            Err(_) => false,
+        })
         .map(|(subject, _)| subject.0)
         .collect()
 }
@@ -1921,7 +2034,11 @@ pub(crate) async fn run_recovery_campaign(
     // run without an operational bundle (see [`RecoveryError::NoOperationalBundle`]
     // text). There is no path that starts the scan with an empty subject set.
     let active = wait_for_active_bundles(&deps.bundles).await;
-    let already_recovered = already_recovered_subjects(&deps.index, &active);
+    let already_recovered = already_recovered_subjects(&deps.index, &active, |pk| {
+        deps.adapter.with_engine(|engine| {
+            matches!(engine.nflog().lookup(*pk), LookupResult::Present { .. })
+        })
+    });
     if !already_recovered.is_empty() {
         tracing::info!(
             subjects = already_recovered.len(),
@@ -2128,22 +2245,26 @@ pub(crate) async fn run_recovery_campaign(
                     }
                 };
                 let holders = recovery_blob_holders(&candidate.holders, &deps.blob_stores);
-                let zbe_ciphertext =
-                    match fetch_blob_from_holders(&client, &candidate.blob_id, &holders).await {
-                        Ok((body, _)) => body,
-                        Err(e) => {
-                            report.sdr_discards.push(SdrDiscard {
-                                subject: subject.0,
-                                blob_id: candidate.blob_id,
-                                record_kind: candidate.record_kind,
-                                send_counter: None,
-                                reason: SdrDiscardReason::FetchFailed {
-                                    detail: e.to_string(),
-                                },
-                            });
-                            continue;
-                        }
-                    };
+                let zbe_ciphertext = match fetch_blob_with_outbox_fallback(
+                    deps.pool.as_ref(),
+                    &client,
+                    &candidate.blob_id,
+                    &holders,
+                )
+                .await
+                {
+                    Ok(body) => body,
+                    Err(reason) => {
+                        report.sdr_discards.push(SdrDiscard {
+                            subject: subject.0,
+                            blob_id: candidate.blob_id,
+                            record_kind: candidate.record_kind,
+                            send_counter: None,
+                            reason,
+                        });
+                        continue;
+                    }
+                };
                 let k_tx = match derive_note_key(&candidate.ss, &candidate.epk) {
                     Ok(k) => k,
                     Err(e) => {
@@ -2314,7 +2435,7 @@ pub(crate) async fn run_recovery_campaign(
                             );
                         }
                         Err(reason) => {
-                            fold_failed = true;
+                            let fetch_miss = matches!(reason, SdrDiscardReason::FetchFailed { .. });
                             report.sdr_discards.push(SdrDiscard {
                                 subject: subject.0,
                                 blob_id: oref.blob_id,
@@ -2322,6 +2443,15 @@ pub(crate) async fn run_recovery_campaign(
                                 send_counter: Some(accepted_sdr.record.send_counter),
                                 reason,
                             });
+                            if fetch_miss {
+                                tracing::warn!(
+                                    subject = %hex::encode(subject.0),
+                                    oref_blob = %hex::encode(oref.blob_id),
+                                    "§4.5 recovery: output_ref blob missing; continuing fold with indexed coins"
+                                );
+                            } else {
+                                fold_failed = true;
+                            }
                         }
                     }
                 }
@@ -2513,9 +2643,9 @@ async fn stage_output_ref_via_adapter(
 ///
 /// Idempotent across repeat campaign runs: if the engine already holds this
 /// subject at a send_counter >= the reconstructed head's, this is a no-op
-/// success (already installed). If it holds an *older* account, that is a
-/// fail-closed contradiction (no in-place update path exists for a live
-/// account — this task never adds one).
+/// success (already installed). If it holds an *older* account, the reconstructed
+/// head replaces it (`StateEngine::replace_account`) after the same VERIFY-ONLY
+/// reconstruction as a first install.
 async fn install_and_persist_recovered_head(
     deps: &RecoveryCampaignDeps,
     bridge: &ProverBridge,
@@ -2529,28 +2659,22 @@ async fn install_and_persist_recovered_head(
         .expect("caller checked accepted is non-empty");
     let genesis = accepted.first().expect("non-empty implies a first element");
 
-    let existing_send_counter = deps
-        .adapter
-        .with_engine(|engine| engine.account(&owner).map(|r| r.state.send_counter));
-    if let Some(existing) = existing_send_counter {
-        if existing >= head.record.account_state.send_counter {
+    match recovered_head_already_installed(
+        &deps.adapter,
+        owner,
+        head.record.account_state.send_counter,
+    ) {
+        Ok(true) => {
             tracing::info!(
                 subject = %hex::encode(subject),
-                existing_send_counter = existing,
                 head_send_counter = head.record.account_state.send_counter,
                 "§4.5 recovery: engine already holds this subject at or beyond the \
                  reconstructed head — treating as already installed"
             );
             return Ok(());
         }
-        return Err(SdrDiscardReason::HeadReconstructionFailed {
-            detail: format!(
-                "engine already holds account at send_counter {existing}, behind the \
-                 reconstructed head {} — no in-place account update path exists; refusing \
-                 to overwrite (nothing was changed)",
-                head.record.account_state.send_counter
-            ),
-        });
+        Ok(false) => {}
+        Err(e) => return Err(e),
     }
 
     // 1. Admitted coin universe: this account's own self-created outputs
@@ -2702,16 +2826,52 @@ async fn install_and_persist_recovered_head(
         })?;
 
     // 6. Install, then persist durably; roll the live engine back on a
-    // persist failure so memory and disk never diverge.
+    // persist failure so memory and disk never diverge. Hold the write gate
+    // for the full snapshot→mutate→persist→restore window (same serialisation
+    // as receive/scan). Re-read the live send_counter under the gate so
+    // insert vs replace is not a stale pre-reconstruct decision.
+    let _write_gate = deps.adapter.lock_writes().await;
+    let replace_stale = match recovered_head_already_installed(
+        &deps.adapter,
+        owner,
+        head.record.account_state.send_counter,
+    ) {
+        Ok(true) => {
+            tracing::info!(
+                subject = %hex::encode(subject),
+                head_send_counter = head.record.account_state.send_counter,
+                "§4.5 recovery: engine already holds this subject at or beyond the \
+                 reconstructed head — treating as already installed"
+            );
+            return Ok(());
+        }
+        Ok(false) => deps
+            .adapter
+            .with_engine(|engine| engine.account(&owner).is_some()),
+        Err(e) => return Err(e),
+    };
     let pre = deps.adapter.snapshot_live();
     let insert_result = deps
         .adapter
-        .with_engine_mut(|engine| engine.insert_account(owner, record))
+        .with_engine_mut(|engine| {
+            if replace_stale {
+                engine.replace_account(owner, record)
+            } else {
+                engine.insert_account(owner, record)
+            }
+        })
         .map_err(|e| SdrDiscardReason::HeadReconstructionFailed {
             detail: format!("stack claim for account install: {e:#}"),
         })?;
     insert_result.map_err(|e| SdrDiscardReason::HeadReconstructionFailed {
-        detail: format!("insert_account: {e:#}"),
+        detail: format!(
+            "{}: {e:#}",
+            if replace_stale {
+                "replace_account"
+            } else {
+                "insert_account"
+            }
+        ),
     })?;
 
     if let Err(e) = deps.adapter.persist().await {
@@ -2868,6 +3028,64 @@ mod tests {
     fn signed_gift_wrap(sk: &[u8; 32], created_at: u64, content: &str) -> Event {
         Event::sign(sk, created_at, KIND_GIFT_WRAP, vec![], content.to_string())
             .expect("sign gift-wrap")
+    }
+
+    /// A record whose `R'` equals the logged R opens to any chosen message, so it
+    /// must stay a double-spend loser. Only the logged R itself is the winner.
+    #[test]
+    fn engine_checks_reject_record_whose_r_prime_is_the_logged_r() {
+        use bitcoin::secp256k1::{Parity, Scalar, XOnlyPublicKey};
+        use shared::spec_v1::{ChainPosition, PublishedNullifier};
+        use zkcoins_prover::state_engine::ScannedNullifier;
+
+        let secp = Secp256k1::new();
+        let pk = fixture_xonly(b"recovery/r-prime-forgery/pk");
+        let logged_r = fixture_xonly(b"recovery/r-prime-forgery/winner-r");
+        let opening = XOnlyPublicKey::from_slice(&logged_r).expect("logged R is x-only");
+        let (forged_r, message) = (0u8..=255)
+            .find_map(|byte| {
+                let message = [byte; 32];
+                let mut preimage = logged_r.to_vec();
+                preimage.extend_from_slice(&message);
+                let tweak = Scalar::from_be_bytes(Sha256::digest(&preimage).into()).ok()?;
+                let (r, parity) = opening.add_tweak(&secp, &tweak).ok()?;
+                (parity == Parity::Even).then(|| (r.serialize(), message))
+            })
+            .expect("an even-y tweak exists within 256 messages");
+        comm_verify(&forged_r, &message, &logged_r).expect("forged opening is well-formed");
+
+        let height = 7;
+        let mut engine = StateEngine::new(Network::Regtest, 0);
+        engine
+            .append_nullifier(ScannedNullifier::from_survivor(&PublishedNullifier {
+                chain_pos: ChainPosition {
+                    height,
+                    tx_index: 0,
+                    vin_index: 0,
+                    member_index: 0,
+                },
+                pk,
+                r: logged_r,
+            }))
+            .expect("append winner nullifier");
+
+        let err = verify_sdr_record_engine_checks(&engine, pk, forged_r)
+            .expect_err("a forged R must not pass as the first occurrence");
+        assert_eq!(
+            err,
+            SdrDiscardReason::NotFirstOccurrence {
+                detail: format!(
+                    "creating Pk is present with a different R (double-spend loser); \
+                     sdr_r={} nflog_r={}",
+                    hex::encode(forged_r),
+                    hex::encode(logged_r)
+                ),
+            }
+        );
+        assert_eq!(
+            verify_sdr_record_engine_checks(&engine, pk, logged_r),
+            Ok(height)
+        );
     }
 
     #[test]
@@ -3277,11 +3495,46 @@ mod tests {
             .expect("register recovered subject fixture");
 
         let active = vec![(recovered_subject, bundle), (missing_subject, bundle)];
-        let recovered = already_recovered_subjects(&index, &active);
+        let recovered = already_recovered_subjects(&index, &active, |_| false);
         assert_eq!(recovered, HashSet::from([recovered_subject.0]));
         assert!(!recovered.contains(&missing_subject.0));
 
-        assert!(already_recovered_subjects(&index, &[]).is_empty());
+        assert!(already_recovered_subjects(&index, &[], |_| false).is_empty());
+    }
+
+    #[test]
+    fn already_recovered_subjects_skips_head_whose_current_pubkey_is_on_nflog() {
+        let recovered_subject = SubjectAddress([0x31; 32]);
+        let bundle = OperationalBundle {
+            ivk: [0x11; 32],
+            ovk: [0x12; 32],
+            op: [0x13; 32],
+            nk: [0x14; 32],
+            op_secret: [0x15; 32],
+        };
+        let current_pubkey = [0x22; 32];
+        let index = InMemoryPrivateIndex::new();
+        index
+            .insert_account(
+                recovered_subject,
+                crate::kernel::access::AccountStateView {
+                    account_state: vec![0x01],
+                    state_head: crate::kernel::types::Digest32([0x21; 32]),
+                    head_record_id: None,
+                    send_counter: 7,
+                    current_pubkey,
+                    last_nullifier_pk: None,
+                    last_nullifier_r: None,
+                },
+            )
+            .expect("register stale-head subject fixture");
+
+        let active = vec![(recovered_subject, bundle)];
+        let recovered = already_recovered_subjects(&index, &active, |pk| pk == &current_pubkey);
+        assert!(
+            recovered.is_empty(),
+            "stale head with spent current_pubkey must be replayed"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -5157,15 +5410,13 @@ mod tests {
             &behind_accepted,
         )
         .await
-        .expect_err("an older installed account must fail closed instead of being overwritten");
-        assert_eq!(
-            err,
-            SdrDiscardReason::HeadReconstructionFailed {
-                detail: "engine already holds account at send_counter 1, behind the \
-                         reconstructed head 2 — no in-place account update path exists; refusing \
-                         to overwrite (nothing was changed)"
-                    .into(),
-            }
+        .expect_err(
+            "stale engine head is eligible for replace, but this fixture has no NfLog prefix \
+             that opens the reconstructed head — reconstruction must fail closed without mutating",
+        );
+        assert!(
+            matches!(err, SdrDiscardReason::HeadReconstructionFailed { .. }),
+            "got {err:?}"
         );
         assert_eq!(
             adapter.with_engine(|engine| {

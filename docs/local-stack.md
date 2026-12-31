@@ -641,6 +641,19 @@ scratch. Kernel process-local bundle store is always empty after a node restart
 10. **Legacy residual network label** — `IS_MAINNET=false` still maps residual `EsploraConfig::network()` to **Signet** for Taproot address derivation (`publisher.rs`), while v1 pins use `regtest` (existing node behaviour).
 11. **First boot time** — node circuit build dominates; not fixed to a single number in compose.
 12. **Host port split** — api owns host **8080**; nostr-relay host map is **18080** (container still 8080; compose DNS unchanged).
+13. **Recovery without the winning record** — see the next section.
+
+### Recovery without the winning record
+
+This is a known limit, not a fault to work around.
+
+- The inscription carries only the nullifier (`Pk`, `R`, `R'`). The account state after a spend exists only in the encrypted self-delivery record (SDR) of that spend.
+- Recovery looks for the SDR blob at every Blossom holder, then in the local `v1_delivery_outbox` table. If both miss, the head cannot be rebuilt from the chain.
+- The node then fails closed. If the served head's `current_pubkey` is already on the NfLog, the subject is not reported as recovered, the live account is left unchanged, and the campaign logs `head is spent, not recovered` or the discard reason of the missing blob. The kernel cannot send from that account, because its next spend key is already used.
+- A record of a losing spend is never used instead. It has the same `Pk` but another `R`, and recovery accepts only the logged `R`.
+- What restores the account: put the original ciphertext back at a blob holder or in the outbox (its hash must equal the blob id), then run recovery again.
+- What prevents it: keep the Blossom volume and the Postgres volume together, and replicate SDR blobs to a second holder.
+- Do not undo the spend with `invalidateblock` deeper than `finality_confirmations`: the scanner stops with `deep_reorg`.
 
 ## Policy reminders
 
